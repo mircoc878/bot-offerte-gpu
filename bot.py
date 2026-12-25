@@ -56,7 +56,7 @@ def parse_prezzo(testo):
     if isinstance(testo, (int, float)):
         return float(testo)
     t = str(testo).replace("\xa0", " ")
-    m = re.search(r"(\d{1,3}(?:[.\s]\d{3})*|\d+)(?:,(\d{1,2}))?", t)
+    m = re.search(r"(\d{1,3}(?:[.\s]\d{3})+(?!\d)|\d+)(?:,(\d{1,2}))?", t)
     if not m:
         return None
     intero = re.sub(r"[.\s]", "", m.group(1))
@@ -88,7 +88,7 @@ def cerca_subito(query):
         for f in ad.get("features", []):
             if f.get("uri") == "/price":
                 vals = f.get("values") or [{}]
-                prezzo = parse_prezzo(vals[0].get("key"))
+                prezzo = parse_prezzo(vals[0].get("key") or vals[0].get("value"))
         luogo = ""
         geo = ad.get("geo") or {}
         if geo.get("town"):
@@ -104,34 +104,122 @@ def cerca_subito(query):
     return risultati
 
 
+def _prezzo_ebay(el):
+    """Prezzo da un elemento eBay, ignorando quelli barrati e gli intervalli."""
+    if el is None:
+        return None
+    for s in el.select("s, .STRIKETHROUGH, .s-item__trending-price"):
+        s.decompose()
+    t = el.get_text(" ", strip=True)
+    if re.search(r"\d\s*(a|to|-)\s*(EUR|€)?\s*\d", t, re.I):
+        return None  # "EUR 50 a EUR 300": inserzione con varianti, inaffidabile
+    return parse_prezzo(t)
+
+
 def cerca_ebay(query, prezzo_max):
     url = "https://www.ebay.it/sch/i.html"
     params = {"_nkw": query, "_sop": "10",          # più recenti
               "LH_PrefLoc": "1",                     # solo Italia
+              "LH_BIN": "1",                         # solo "Compralo Subito", niente aste
               "_udhi": int(prezzo_max), "_ipg": 60}
     r = requests.get(url, params=params, headers=HEADERS, timeout=20)
     r.raise_for_status()
     soup = BeautifulSoup(r.text, "html.parser")
     risultati = []
-    # eBay usa sia il vecchio layout (s-item) sia il nuovo (s-card)
     for it in soup.select("li.s-item, li.s-card"):
         a = it.select_one("a.s-item__link, a.su-link, a[href*='/itm/']")
         tit = it.select_one(".s-item__title, .s-card__title")
-        pr = it.select_one(".s-item__price, .s-card__price")
-        if not (a and tit and pr):
+        if not (a and tit):
             continue
         link = a["href"].split("?")[0]
         m = re.search(r"/itm/(\d+)", link)
-        if not m:
+        if not m or m.group(1) == "123456":  # segnaposto "Shop on eBay"
             continue
-        titolo = tit.get_text(" ", strip=True).replace("Nuova inserzione", "").strip()
+        testo_item = it.get_text(" ", strip=True).lower()
+        if "offerta" in testo_item and "compralo subito" not in testo_item \
+                and re.search(r"\d+\s+offert[ae]", testo_item):
+            continue  # asta
+        prezzo = _prezzo_ebay(it.select_one(".s-item__price, .s-card__price"))
+        if prezzo is None:
+            continue
+        sped = 0.0
+        sp = it.select_one(".s-item__shipping, .s-item__logisticsCost")
+        if sp is None:
+            sp = next((x for x in it.select(".s-card__attribute-row, span")
+                       if "spedizione" in x.get_text().lower()), None)
+        if sp is not None:
+            st = sp.get_text(" ", strip=True).lower()
+            if "gratis" not in st and "gratuit" not in st:
+                sped = parse_prezzo(st) or 0.0
+        titolo = tit.get_text(" ", strip=True)
+        titolo = re.sub(r"^(Nuova inserzione|Nuovo annuncio)\s*", "", titolo).strip()
         risultati.append({
             "id": "ebay:" + m.group(1),
             "titolo": titolo,
-            "prezzo": parse_prezzo(pr.get_text(" ", strip=True)),
+            "prezzo": prezzo + sped,
+            "prezzo_base": prezzo,
+            "sped": sped,
             "link": link,
             "fonte": "eBay",
             "extra": "",
+        })
+    return risultati
+
+
+def cerca_vinted(query, prezzo_max):
+    sess = requests.Session()
+    sess.headers.update(HEADERS)
+    sess.get("https://www.vinted.it/", timeout=20)  # prende il cookie di sessione
+    r = sess.get("https://www.vinted.it/api/v2/catalog/items",
+                 params={"search_text": query, "order": "newest_first",
+                         "price_to": int(prezzo_max), "currency": "EUR",
+                         "per_page": 48, "page": 1},
+                 headers={"Accept": "application/json"}, timeout=20)
+    r.raise_for_status()
+    risultati = []
+    for it in r.json().get("items", []):
+        p = it.get("price")
+        if isinstance(p, dict):
+            p = p.get("amount")
+        risultati.append({
+            "id": "vinted:" + str(it.get("id")),
+            "titolo": it.get("title", ""),
+            "prezzo": parse_prezzo(str(p).replace(".", ",")) if p is not None else None,
+            "link": it.get("url") or f"https://www.vinted.it/items/{it.get('id')}",
+            "fonte": "Vinted",
+            "extra": "",
+        })
+    return risultati
+
+
+def cerca_amazon(query, prezzo_max):
+    r = requests.get("https://www.amazon.it/s",
+                     params={"k": "scheda video " + query, "i": "computers",
+                             "rh": f"p_36:-{int(prezzo_max) * 100}"},
+                     headers=HEADERS, timeout=20)
+    r.raise_for_status()
+    if "captcha" in r.text.lower()[:20000]:
+        raise RuntimeError("Amazon ha chiesto il captcha, salto questo giro")
+    soup = BeautifulSoup(r.text, "html.parser")
+    risultati = []
+    for it in soup.select('div[data-component-type="s-search-result"][data-asin]'):
+        asin = it.get("data-asin")
+        h2 = it.select_one("h2")
+        pr = it.select_one(".a-price:not(.a-text-price) .a-offscreen")
+        if not (asin and h2 and pr):
+            continue
+        titolo = h2.get("aria-label") or h2.get_text(" ", strip=True)
+        prezzo = parse_prezzo(pr.get_text(strip=True))
+        if prezzo is None:
+            continue
+        risultati.append({
+            # il prezzo nell'id: se cala, l'offerta viene segnalata di nuovo
+            "id": f"amazon:{asin}:{int(prezzo)}",
+            "titolo": titolo,
+            "prezzo": prezzo,
+            "link": f"https://www.amazon.it/dp/{asin}",
+            "fonte": "Amazon",
+            "extra": "nuovo",
         })
     return risultati
 
@@ -163,13 +251,19 @@ def main():
 
     trovati = {}
     for nome, (_rx, pmax, query) in MODELLI.items():
-        for fonte in (lambda: cerca_subito(query), lambda: cerca_ebay(query, pmax)):
+        fonti = {
+            "Subito": lambda: cerca_subito(query),
+            "eBay": lambda: cerca_ebay(query, pmax),
+            "Vinted": lambda: cerca_vinted(query, pmax),
+            "Amazon": lambda: cerca_amazon(query, pmax),
+        }
+        for nome_fonte, fonte in fonti.items():
             try:
                 for ann in fonte():
                     trovati[ann["id"]] = ann
             except Exception as e:  # una fonte giù non deve fermare le altre
-                print(f"Errore ricerca '{query}': {e}", file=sys.stderr)
-            time.sleep(2)
+                print(f"Errore {nome_fonte} '{query}': {e}", file=sys.stderr)
+            time.sleep(1)
 
     nuovi = []
     for ann in trovati.values():
@@ -183,22 +277,36 @@ def main():
         nuovi.append((cl[0], ann))
 
     if primo_avvio:
-        telegram(f"✅ Bot offerte GPU attivo.\nAnnunci già presenti memorizzati: "
-                 f"{len(seen)}.\nDa ora ti avviso solo per quelli nuovi.")
-    else:
-        nuovi.sort(key=lambda x: x[1]["prezzo"])
-        for modello, a in nuovi[:20]:
+        telegram(f"✅ Bot offerte GPU attivo.\nAnnunci controllati: {len(seen)}, "
+                 f"sotto soglia: {len(nuovi)}.\nTi mando quelli già online, "
+                 f"poi solo i nuovi.")
+    nuovi.sort(key=lambda x: x[1]["prezzo"])
+    if True:
+        for modello, a in nuovi[:40 if primo_avvio else 20]:
             extra = f" · {esc(a['extra'])}" if a["extra"] else ""
+            dett = (f" ({a['prezzo_base']:.0f} + {a['sped']:.0f} sped.)"
+                    if a.get("sped") else "")
             telegram(
-                f"🔥 <b>{modello}</b> a <b>{a['prezzo']:.0f} €</b>\n"
+                f"🔥 <b>{modello}</b> a <b>{a['prezzo']:.0f} €</b>{dett}\n"
                 f"{esc(a['titolo'])}\n"
                 f"{a['fonte']}{extra}\n{a['link']}"
             )
 
     # tieni il file leggero: ultimi 5000 id
-    SEEN_FILE.write_text(json.dumps(sorted(seen)[-5000:]))
+    SEEN_FILE.write_text(json.dumps(sorted(seen)[-20000:]))
     print(f"Controllati {len(trovati)} annunci, nuove offerte: {len(nuovi)}")
 
 
 if __name__ == "__main__":
-    main()
+    # INTERVALLO=60 python bot.py  -> gira di continuo, un controllo ogni 60 s
+    intervallo = int(os.environ.get("INTERVALLO", "0"))
+    if intervallo <= 0:
+        main()
+    else:
+        intervallo = max(intervallo, 30)  # sotto i 30 s eBay/Subito ti bloccano
+        while True:
+            try:
+                main()
+            except Exception as e:
+                print("Errore:", e, file=sys.stderr)
+            time.sleep(intervallo)
