@@ -236,6 +236,7 @@ def cerca_amazon(query, prezzo_max):
 # La lista è salvata cifrata (chiave = token del bot), quindi nel
 # repository pubblico non si leggono gli ID.
 ISCRITTI_FILE = Path(__file__).with_name("iscritti.enc")
+ISCRIZIONI_APERTE = False  # False = nessun nuovo iscritto accettato
 
 
 def _fernet():
@@ -287,7 +288,11 @@ def aggiorna_iscritti():
         testo = (msg.get("text") or "").strip().lower()
         if not cid:
             continue
-        if testo.startswith("/start") and cid not in dati["ids"]:
+        if (testo.startswith("/start") and cid not in dati["ids"]
+                and cid not in CHAT_ID.split(",")):
+            if not ISCRIZIONI_APERTE:
+                _invia(cid, "🔒 Questo bot è privato.")
+                continue
             dati["ids"].append(cid)
             _invia(cid, "✅ Iscritto! Riceverai le offerte GPU sotto i "
                         f"{PREZZO_MAX} €.\nScrivi /stop per non riceverle più.")
