@@ -27,6 +27,6 @@ jobs:
         run: |
           git config user.name "bot-offerte"
           git config user.email "bot@users.noreply.github.com"
-          git add seen.json
+          git add -A
           git diff --cached --quiet || git commit -m "aggiorna visti"
           git push

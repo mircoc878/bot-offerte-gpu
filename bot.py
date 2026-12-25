@@ -10,7 +10,11 @@ import sys
 import time
 from pathlib import Path
 
+import base64
+import hashlib
+
 import requests
+from cryptography.fernet import Fernet, InvalidToken
 from bs4 import BeautifulSoup
 
 # ------------------------------------------------------------------
@@ -227,22 +231,83 @@ def cerca_amazon(query, prezzo_max):
 
 
 # ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# Iscritti: chi scrive /start al bot riceve le offerte, /stop per uscire.
+# La lista è salvata cifrata (chiave = token del bot), quindi nel
+# repository pubblico non si leggono gli ID.
+ISCRITTI_FILE = Path(__file__).with_name("iscritti.enc")
+
+
+def _fernet():
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(TOKEN.encode()).digest()))
+
+
+def carica_iscritti():
+    if not ISCRITTI_FILE.exists() or not TOKEN:
+        return {"ids": [], "offset": 0}
+    try:
+        return json.loads(_fernet().decrypt(ISCRITTI_FILE.read_bytes()))
+    except (InvalidToken, ValueError):
+        return {"ids": [], "offset": 0}
+
+
+def salva_iscritti(dati):
+    ISCRITTI_FILE.write_bytes(_fernet().encrypt(json.dumps(dati).encode()))
+
+
+def _invia(cid, testo):
+    r = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+        data={"chat_id": cid, "text": testo, "parse_mode": "HTML",
+              "disable_web_page_preview": "false"},
+        timeout=20,
+    )
+    if not r.ok:
+        print("Errore Telegram:", r.text[:200])
+    time.sleep(1)  # evita il rate limit
+
+
+def aggiorna_iscritti():
+    """Legge i messaggi arrivati al bot e gestisce /start e /stop."""
+    if not TOKEN:
+        return {"ids": [], "offset": 0}
+    dati = carica_iscritti()
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{TOKEN}/getUpdates",
+                         params={"offset": dati["offset"] + 1, "timeout": 0},
+                         timeout=20)
+        updates = r.json().get("result", [])
+    except Exception as e:
+        print("Errore getUpdates:", e, file=sys.stderr)
+        return dati
+    for up in updates:
+        dati["offset"] = max(dati["offset"], up["update_id"])
+        msg = up.get("message") or {}
+        cid = str((msg.get("chat") or {}).get("id", ""))
+        testo = (msg.get("text") or "").strip().lower()
+        if not cid:
+            continue
+        if testo.startswith("/start") and cid not in dati["ids"]:
+            dati["ids"].append(cid)
+            _invia(cid, "✅ Iscritto! Riceverai le offerte GPU sotto i "
+                        f"{PREZZO_MAX} €.\nScrivi /stop per non riceverle più.")
+        elif testo.startswith("/stop") and cid in dati["ids"]:
+            dati["ids"].remove(cid)
+            _invia(cid, "👋 Non riceverai più le offerte. /start per tornare.")
+    salva_iscritti(dati)
+    print(f"Iscritti extra: {len(dati['ids'])}")
+    return dati
+
+
+DESTINATARI = []
+
+
 def telegram(testo):
-    # TELEGRAM_CHAT_ID può contenere più ID separati da virgola: 111,222
-    chat_ids = [c.strip() for c in CHAT_ID.split(",") if c.strip()]
-    if not TOKEN or not chat_ids:
+    if not TOKEN or not DESTINATARI:
         print("[telegram non configurato]\n" + testo)
         return
-    for cid in chat_ids:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-            data={"chat_id": cid, "text": testo, "parse_mode": "HTML",
-                  "disable_web_page_preview": "false"},
-            timeout=20,
-        )
-        if not r.ok:
-            print(f"Errore Telegram ({cid[-3:]}):", r.text[:200])
-        time.sleep(1)  # evita il rate limit
+    for cid in DESTINATARI:
+        _invia(cid, testo)
 
 
 def esc(s):
@@ -251,6 +316,9 @@ def esc(s):
 
 # ------------------------------------------------------------------
 def main():
+    global DESTINATARI
+    fissi = [c.strip() for c in CHAT_ID.split(",") if c.strip()]
+    DESTINATARI = list(dict.fromkeys(fissi + aggiorna_iscritti()["ids"]))
     primo_avvio = not SEEN_FILE.exists()
     seen = set(json.loads(SEEN_FILE.read_text())) if not primo_avvio else set()
 
