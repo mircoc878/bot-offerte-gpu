@@ -228,18 +228,21 @@ def cerca_amazon(query, prezzo_max):
 
 # ------------------------------------------------------------------
 def telegram(testo):
-    if not TOKEN or not CHAT_ID:
+    # TELEGRAM_CHAT_ID può contenere più ID separati da virgola: 111,222
+    chat_ids = [c.strip() for c in CHAT_ID.split(",") if c.strip()]
+    if not TOKEN or not chat_ids:
         print("[telegram non configurato]\n" + testo)
         return
-    r = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": testo, "parse_mode": "HTML",
-              "disable_web_page_preview": "false"},
-        timeout=20,
-    )
-    if not r.ok:
-        print("Errore Telegram:", r.text)
-    time.sleep(1)  # evita il rate limit
+    for cid in chat_ids:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+            data={"chat_id": cid, "text": testo, "parse_mode": "HTML",
+                  "disable_web_page_preview": "false"},
+            timeout=20,
+        )
+        if not r.ok:
+            print(f"Errore Telegram ({cid[-3:]}):", r.text[:200])
+        time.sleep(1)  # evita il rate limit
 
 
 def esc(s):
