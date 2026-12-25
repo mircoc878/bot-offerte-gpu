@@ -16,15 +16,17 @@ from bs4 import BeautifulSoup
 # ------------------------------------------------------------------
 # CONFIGURAZIONE: modifica qui modelli e prezzi massimi (in euro)
 # ------------------------------------------------------------------
+PREZZO_MAX = 400  # prezzo massimo per tutti i modelli (€)
+
 MODELLI = {
     # nome mostrato : (regex sul titolo, prezzo massimo €, query di ricerca)
-    "RTX 5060 Ti": (r"5060\s*-?\s*ti", 380, "rtx 5060 ti"),
-    "RTX 5060":    (r"5060(?!\s*-?\s*ti)", 260, "rtx 5060"),
-    "RTX 4070":    (r"4070(?!\s*-?\s*(ti|super))", 420, "rtx 4070"),
-    "RTX 4060":    (r"4060(?!\s*-?\s*ti)", 220, "rtx 4060"),
-    "RTX 3070":    (r"3070(?!\s*-?\s*ti)", 230, "rtx 3070"),
-    "RTX 3060 Ti": (r"3060\s*-?\s*ti", 200, "rtx 3060 ti"),
-    "RTX 3060":    (r"3060(?!\s*-?\s*ti)", 170, "rtx 3060"),
+    "RTX 5060 Ti": (r"5060\s*-?\s*ti", PREZZO_MAX, "rtx 5060 ti"),
+    "RTX 5060":    (r"5060(?!\s*-?\s*ti)", PREZZO_MAX, "rtx 5060"),
+    "RTX 4070":    (r"4070(?!\s*-?\s*(ti|super))", PREZZO_MAX, "rtx 4070"),
+    "RTX 4060":    (r"4060(?!\s*-?\s*ti)", PREZZO_MAX, "rtx 4060"),
+    "RTX 3070":    (r"3070(?!\s*-?\s*ti)", PREZZO_MAX, "rtx 3070"),
+    "RTX 3060 Ti": (r"3060\s*-?\s*ti", PREZZO_MAX, "rtx 3060 ti"),
+    "RTX 3060":    (r"3060(?!\s*-?\s*ti)", PREZZO_MAX, "rtx 3060"),
 }
 PREZZO_MINIMO = 60  # sotto questa cifra quasi sempre è spam / "cerco" / pezzi
 
