@@ -376,15 +376,23 @@ def main():
 
 
 if __name__ == "__main__":
-    # INTERVALLO=60 python bot.py  -> gira di continuo, un controllo ogni 60 s
+    # INTERVALLO=300 DURATA=3000 python bot.py
+    #   -> un controllo ogni 5 minuti per 50 minuti, poi esce
     intervallo = int(os.environ.get("INTERVALLO", "0"))
+    durata = int(os.environ.get("DURATA", "0"))
     if intervallo <= 0:
         main()
     else:
-        intervallo = max(intervallo, 30)  # sotto i 30 s eBay/Subito ti bloccano
+        intervallo = max(intervallo, 30)  # sotto i 30 s i siti ti bloccano
+        fine = time.time() + durata if durata > 0 else float("inf")
         while True:
+            inizio = time.time()
             try:
                 main()
             except Exception as e:
                 print("Errore:", e, file=sys.stderr)
-            time.sleep(intervallo)
+            sys.stdout.flush()
+            prossimo = inizio + intervallo
+            if prossimo >= fine:
+                break
+            time.sleep(max(0, prossimo - time.time()))

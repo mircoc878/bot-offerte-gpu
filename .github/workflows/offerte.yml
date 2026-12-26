@@ -2,16 +2,20 @@ name: Offerte GPU
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: offerte-gpu
+  cancel-in-progress: false
+
 jobs:
   controlla:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,6 +26,8 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          INTERVALLO: "300"   # un controllo ogni 5 minuti
+          DURATA: "3000"      # per 50 minuti, poi salva e lascia il posto al turno dopo
         run: python bot.py
       - name: Salva annunci visti
         run: |
